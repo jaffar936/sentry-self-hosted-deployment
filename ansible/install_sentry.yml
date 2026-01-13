@@ -1,0 +1,90 @@
+---
+- name: Install Self-Hosted Sentry
+  hosts: sentry
+  become: true
+
+  vars:
+    sentry_dir: /opt/sentry
+
+  tasks:
+    - name: Install base packages
+      apt:
+        name:
+          - git
+          - curl
+          - ca-certificates
+        update_cache: yes
+
+    - name: Remove old Docker packages if any
+      apt:
+        name:
+          - docker
+          - docker.io
+          - containerd
+          - runc
+        state: absent
+        purge: yes
+      ignore_errors: yes
+
+    - name: Install Docker Engine
+      shell: curl -fsSL https://get.docker.com | sh
+      args:
+        creates: /usr/bin/docker
+
+    - name: Ensure Docker service is running
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Add ubuntu user to docker group
+      user:
+        name: ubuntu
+        groups: docker
+        append: yes
+
+    - name: Install Docker Compose v2
+      get_url:
+        url: https://github.com/docker/compose/releases/download/v2.32.2/docker-compose-linux-x86_64
+        dest: /usr/local/lib/docker/cli-plugins/docker-compose
+        mode: "0755"
+
+    - name: Verify Docker Compose v2
+      command: docker compose version
+      become_user: ubuntu
+
+    - name: Create Sentry directory
+      file:
+        path: "{{ sentry_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+
+    - name: Get latest Sentry self-hosted version
+      shell: |
+        curl -Ls -o /dev/null -w '%{url_effective}' \
+        https://github.com/getsentry/self-hosted/releases/latest | sed 's#.*/##'
+      register: sentry_version
+      changed_when: false
+      become_user: ubuntu
+
+    - name: Clone Sentry self-hosted repository
+      git:
+        repo: https://github.com/getsentry/self-hosted.git
+        dest: "{{ sentry_dir }}"
+        version: "{{ sentry_version.stdout }}"
+        force: yes
+      become_user: ubuntu
+
+    - name: Install Sentry
+      shell: REPORT_SELF_HOSTED_ISSUES=0 ./install.sh --skip-user-creation
+      args:
+        chdir: "{{ sentry_dir }}"
+      become_user: ubuntu
+
+    - name: Start Sentry
+      shell: docker compose up -d --wait
+      args:
+        chdir: "{{ sentry_dir }}"
+      become_user: ubuntu
